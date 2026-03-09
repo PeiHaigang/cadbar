@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationPackage SchemaVersion="1.0" AutodeskProduct="AutoCAD" Name="海跃DocBar" AppVersion="1.0.0" Description="海跃DocBar DWG切换器" Author="海跃" ProductType="Application" SupportedLocales="zh-CN|en-US">
+  <CompanyDetails Name="海跃" />
+  <Components>
+    <RuntimeRequirements OS="Win32|Win64" Platform="AutoCAD" SeriesMin="R18.0" />
+    <ComponentEntry AppName="海跃DocBar" ModuleName="./Contents/Win32/hydocbar.dll" AppType=".NET" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True" />
+  </Components>
+</ApplicationPackage>
