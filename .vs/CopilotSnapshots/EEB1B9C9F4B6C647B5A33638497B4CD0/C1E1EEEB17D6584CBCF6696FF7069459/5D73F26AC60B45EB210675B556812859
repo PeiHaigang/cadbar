@@ -1,0 +1,269 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+using Autodesk.AutoCAD.ApplicationServices;
+
+namespace docbar
+{
+    public sealed class DocBarControl : UserControl
+    {
+        private readonly TextBox _searchBox;
+        private readonly ListView _listView;
+        private readonly ImageList _imageList;
+        private readonly ContextMenuStrip _contextMenu;
+        private readonly Dictionary<Document, DocBarDocumentItem> _items;
+        private readonly List<DocBarDocumentItem> _orderedItems;
+        private Document _activeDocument;
+        private readonly Image _defaultThumbnail;
+
+        public DocBarControl()
+        {
+            _items = new Dictionary<Document, DocBarDocumentItem>();
+            _orderedItems = new List<DocBarDocumentItem>();
+
+            _imageList = new ImageList
+            {
+                ImageSize = new Size(96, 96),
+                ColorDepth = ColorDepth.Depth32Bit
+            };
+
+            _defaultThumbnail = new Bitmap(96, 96);
+            using (Graphics graphics = Graphics.FromImage(_defaultThumbnail))
+            {
+                graphics.Clear(Color.FromArgb(40, 40, 40));
+                using (Pen pen = new Pen(Color.Gray))
+                {
+                    graphics.DrawRectangle(pen, 2, 2, 92, 92);
+                }
+            }
+
+            _searchBox = new TextBox
+            {
+                Dock = DockStyle.Top
+            };
+            _searchBox.TextChanged += OnSearchTextChanged;
+
+            _listView = new ListView
+            {
+                Dock = DockStyle.Fill,
+                View = View.LargeIcon,
+                MultiSelect = false,
+                HideSelection = false,
+                LargeImageList = _imageList
+            };
+            _listView.ItemActivate += OnItemActivate;
+
+            _contextMenu = new ContextMenuStrip();
+            _contextMenu.Items.Add("关闭", null, OnCloseDocument);
+            _contextMenu.Items.Add("定位到文件夹", null, OnOpenFolder);
+            _contextMenu.Items.Add("复制路径", null, OnCopyPath);
+            _listView.ContextMenuStrip = _contextMenu;
+
+            Controls.Add(_listView);
+            Controls.Add(_searchBox);
+        }
+
+        public void SetDocuments(DocumentCollection documents)
+        {
+            if (documents == null)
+            {
+                return;
+            }
+
+            SafeInvoke(delegate
+            {
+                _items.Clear();
+                _orderedItems.Clear();
+
+                _imageList.Images.Clear();
+                int index = 0;
+
+                foreach (Document doc in documents)
+                {
+                    DocBarDocumentItem item = CreateItem(doc);
+                    _items[doc] = item;
+                    _orderedItems.Add(item);
+                    _imageList.Images.Add(item.Thumbnail ?? _defaultThumbnail);
+                    item.ImageIndex = index++;
+                }
+
+                _activeDocument = documents.MdiActiveDocument;
+                ApplyFilter();
+            });
+        }
+
+        public void RefreshDocument(Document document)
+        {
+            if (document == null)
+            {
+                return;
+            }
+
+            SafeInvoke(delegate
+            {
+                DocBarDocumentItem item;
+                if (!_items.TryGetValue(document, out item))
+                {
+                    return;
+                }
+
+                item.Refresh();
+                if (item.ImageIndex >= 0 && item.ImageIndex < _imageList.Images.Count)
+                {
+                    _imageList.Images[item.ImageIndex] = item.Thumbnail ?? _defaultThumbnail;
+                }
+
+                ApplyFilter();
+            });
+        }
+
+        private void OnSearchTextChanged(object sender, EventArgs e)
+        {
+            ApplyFilter();
+        }
+
+        private void ApplyFilter()
+        {
+            string filter = _searchBox.Text;
+            _listView.BeginUpdate();
+            _listView.Items.Clear();
+
+            foreach (DocBarDocumentItem item in _orderedItems)
+            {
+                if (!item.MatchesFilter(filter))
+                {
+                    continue;
+                }
+
+                ListViewItem listItem = new ListViewItem(item.DisplayText, item.ImageIndex)
+                {
+                    Tag = item
+                };
+
+                if (item.Document == _activeDocument)
+                {
+                    listItem.Font = new Font(listItem.Font, FontStyle.Bold);
+                }
+
+                _listView.Items.Add(listItem);
+            }
+
+            _listView.EndUpdate();
+        }
+
+        private void OnItemActivate(object sender, EventArgs e)
+        {
+            ListViewItem selectedItem = GetSelectedItem();
+            if (selectedItem == null)
+            {
+                return;
+            }
+
+            DocBarDocumentItem item = selectedItem.Tag as DocBarDocumentItem;
+            if (item == null || item.Document == null)
+            {
+                return;
+            }
+
+            Application.DocumentManager.MdiActiveDocument = item.Document;
+        }
+
+        private void OnCloseDocument(object sender, EventArgs e)
+        {
+            DocBarDocumentItem item = GetSelectedDocumentItem();
+            if (item == null || item.Document == null)
+            {
+                return;
+            }
+
+            try
+            {
+                item.Document.CloseAndDiscard();
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnOpenFolder(object sender, EventArgs e)
+        {
+            DocBarDocumentItem item = GetSelectedDocumentItem();
+            if (item == null)
+            {
+                return;
+            }
+
+            string path = item.Document != null ? item.Document.Name : null;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                return;
+            }
+
+            try
+            {
+                System.Diagnostics.Process.Start("explorer.exe", string.Format("/select,\"{0}\"", path));
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnCopyPath(object sender, EventArgs e)
+        {
+            DocBarDocumentItem item = GetSelectedDocumentItem();
+            if (item == null || item.Document == null)
+            {
+                return;
+            }
+
+            try
+            {
+                Clipboard.SetText(item.Document.Name);
+            }
+            catch
+            {
+            }
+        }
+
+        private ListViewItem GetSelectedItem()
+        {
+            if (_listView.SelectedItems.Count == 0)
+            {
+                return null;
+            }
+
+            return _listView.SelectedItems[0];
+        }
+
+        private DocBarDocumentItem GetSelectedDocumentItem()
+        {
+            ListViewItem selectedItem = GetSelectedItem();
+            if (selectedItem == null)
+            {
+                return null;
+            }
+
+            return selectedItem.Tag as DocBarDocumentItem;
+        }
+
+        private DocBarDocumentItem CreateItem(Document document)
+        {
+            DocBarDocumentItem item = new DocBarDocumentItem(document);
+            item.Refresh();
+            return item;
+        }
+
+        private void SafeInvoke(MethodInvoker action)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke(action);
+                return;
+            }
+
+            action();
+        }
+    }
+}

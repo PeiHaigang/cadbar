@@ -1,0 +1,88 @@
+﻿using System;
+using System.Drawing;
+using System.IO;
+using Autodesk.AutoCAD.ApplicationServices;
+
+namespace docbar
+{
+    public sealed class DocBarDocumentItem
+    {
+        public Document Document { get; private set; }
+        public string DisplayText { get; private set; }
+        public Bitmap Thumbnail { get; private set; }
+        public int ImageIndex { get; set; }
+
+        public DocBarDocumentItem(Document document)
+        {
+            Document = document;
+            ImageIndex = -1;
+        }
+
+        public void Refresh()
+        {
+            if (Document == null)
+            {
+                return;
+            }
+
+            string fileName = Document.Name;
+            string shortName = string.IsNullOrEmpty(fileName) ? "<未命名>" : Path.GetFileName(fileName);
+            string layoutLabel = GetLayoutLabel();
+            DisplayText = string.Format("{0}\n[{1}]", shortName, layoutLabel);
+            Thumbnail = GetThumbnail();
+        }
+
+        public bool MatchesFilter(string filter)
+        {
+            if (string.IsNullOrEmpty(filter))
+            {
+                return true;
+            }
+
+            return DisplayText != null && DisplayText.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private string GetLayoutLabel()
+        {
+            try
+            {
+                return Document.Database.TileMode ? "Model" : "Layout";
+            }
+            catch
+            {
+                return "Layout";
+            }
+        }
+
+        private Bitmap GetThumbnail()
+        {
+            try
+            {
+                Bitmap source = Document.Database.ThumbnailBitmap;
+                if (source == null)
+                {
+                    return null;
+                }
+
+                return ScaleBitmap(source, new Size(96, 96));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static Bitmap ScaleBitmap(Bitmap source, Size targetSize)
+        {
+            Bitmap result = new Bitmap(targetSize.Width, targetSize.Height);
+            using (Graphics graphics = Graphics.FromImage(result))
+            {
+                graphics.Clear(Color.Black);
+                graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                graphics.DrawImage(source, new Rectangle(Point.Empty, targetSize));
+            }
+
+            return result;
+        }
+    }
+}

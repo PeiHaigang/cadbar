@@ -1,0 +1,48 @@
+﻿using System;
+using System.Drawing;
+using Autodesk.AutoCAD.Windows;
+using Autodesk.AutoCAD.ApplicationServices;
+
+namespace docbar
+{
+    public sealed class DocBarPalette : IDisposable
+    {
+        private readonly PaletteSet _paletteSet;
+        private readonly DocBarControl _control;
+
+        public DocBarPalette()
+        {
+            _paletteSet = new PaletteSet("DocBar", new Guid("4FA6DAD3-5F7F-45D7-8C73-7F1E3A0D1C1E"))
+            {
+                Style = PaletteSetStyles.ShowAutoHideButton | PaletteSetStyles.ShowCloseButton | PaletteSetStyles.ShowPropertiesMenu,
+                MinimumSize = new Size(220, 200)
+            };
+            _paletteSet.DockEnabled = DockSides.Left | DockSides.Right;
+            _paletteSet.KeepFocus = false;
+
+            _control = new DocBarControl();
+            _paletteSet.Add("Documents", _control);
+        }
+
+        public void Show()
+        {
+            _paletteSet.Visible = true;
+        }
+
+        public void RefreshDocuments(DocumentCollection documents)
+        {
+            _control.SetDocuments(documents);
+        }
+
+        public void RefreshDocument(Document document)
+        {
+            _control.RefreshDocument(document);
+        }
+
+        public void Dispose()
+        {
+            _paletteSet.Visible = false;
+            _paletteSet.Dispose();
+        }
+    }
+}

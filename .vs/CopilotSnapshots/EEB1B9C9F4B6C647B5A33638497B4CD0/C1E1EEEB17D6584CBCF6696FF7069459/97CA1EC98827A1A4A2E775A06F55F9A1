@@ -1,0 +1,154 @@
+﻿using System;
+using System.Collections.Generic;
+using Autodesk.AutoCAD.ApplicationServices;
+using Autodesk.AutoCAD.Runtime;
+
+namespace docbar
+{
+    public sealed class DocBarExtension : IExtensionApplication
+    {
+        private static DocBarExtension _instance;
+        private DocBarPalette _palette;
+        private readonly Dictionary<Document, EventHandler<DocumentCollectionEventArgs>> _docHandlers;
+        private readonly Dictionary<Document, Autodesk.AutoCAD.EditorInput.ViewChangedEventHandler> _viewHandlers;
+
+        public DocBarExtension()
+        {
+            _docHandlers = new Dictionary<Document, EventHandler<DocumentCollectionEventArgs>>();
+            _viewHandlers = new Dictionary<Document, Autodesk.AutoCAD.EditorInput.ViewChangedEventHandler>();
+        }
+
+        public void Initialize()
+        {
+            _instance = this;
+            EnsurePalette();
+            HookDocumentEvents();
+            RefreshDocuments();
+        }
+
+        public void Terminate()
+        {
+            UnhookDocumentEvents();
+            if (_palette != null)
+            {
+                _palette.Dispose();
+                _palette = null;
+            }
+        }
+
+        [CommandMethod("DOCBAR")]
+        public void ShowDocBar()
+        {
+            EnsurePalette();
+            _palette.Show();
+            RefreshDocuments();
+        }
+
+        [CommandMethod("DOCBARNEXT")]
+        public void ActivateNextDocument()
+        {
+            DocumentCollection documents = Application.DocumentManager;
+            if (documents.Count < 2)
+            {
+                return;
+            }
+
+            int currentIndex = documents.IndexOf(documents.MdiActiveDocument);
+            int nextIndex = (currentIndex + 1) % documents.Count;
+            documents.MdiActiveDocument = documents[nextIndex];
+        }
+
+        [CommandMethod("DOCBARPREV")]
+        public void ActivatePreviousDocument()
+        {
+            DocumentCollection documents = Application.DocumentManager;
+            if (documents.Count < 2)
+            {
+                return;
+            }
+
+            int currentIndex = documents.IndexOf(documents.MdiActiveDocument);
+            int prevIndex = (currentIndex - 1 + documents.Count) % documents.Count;
+            documents.MdiActiveDocument = documents[prevIndex];
+        }
+
+        private void EnsurePalette()
+        {
+            if (_palette == null)
+            {
+                _palette = new DocBarPalette();
+            }
+        }
+
+        private void HookDocumentEvents()
+        {
+            DocumentCollection documents = Application.DocumentManager;
+            documents.DocumentCreated += OnDocumentListChanged;
+            documents.DocumentToBeDestroyed += OnDocumentListChanged;
+            documents.DocumentActivated += OnDocumentActivated;
+
+            foreach (Document doc in documents)
+            {
+                HookDocumentView(doc);
+            }
+        }
+
+        private void UnhookDocumentEvents()
+        {
+            DocumentCollection documents = Application.DocumentManager;
+            documents.DocumentCreated -= OnDocumentListChanged;
+            documents.DocumentToBeDestroyed -= OnDocumentListChanged;
+            documents.DocumentActivated -= OnDocumentActivated;
+
+            foreach (KeyValuePair<Document, Autodesk.AutoCAD.EditorInput.ViewChangedEventHandler> handler in _viewHandlers)
+            {
+                handler.Key.Editor.ViewChanged -= handler.Value;
+            }
+            _viewHandlers.Clear();
+        }
+
+        private void OnDocumentListChanged(object sender, DocumentCollectionEventArgs e)
+        {
+            RefreshDocuments();
+            if (e != null && e.Document != null)
+            {
+                HookDocumentView(e.Document);
+            }
+        }
+
+        private void OnDocumentActivated(object sender, DocumentCollectionEventArgs e)
+        {
+            RefreshDocuments();
+        }
+
+        private void HookDocumentView(Document doc)
+        {
+            if (doc == null || _viewHandlers.ContainsKey(doc))
+            {
+                return;
+            }
+
+            Autodesk.AutoCAD.EditorInput.ViewChangedEventHandler handler = delegate(object sender, Autodesk.AutoCAD.EditorInput.ViewChangedEventArgs args)
+            {
+                if (_palette != null)
+                {
+                    _palette.RefreshDocument(doc);
+                }
+            };
+
+            _viewHandlers[doc] = handler;
+            doc.Editor.ViewChanged += handler;
+        }
+
+        private void RefreshDocuments()
+        {
+            if (_palette == null)
+            {
+                return;
+            }
+
+            DocumentCollection documents = Application.DocumentManager;
+            _palette.RefreshDocuments(documents);
+        }
+    }
+}

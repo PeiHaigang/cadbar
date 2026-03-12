@@ -1,0 +1,607 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+using Autodesk.AutoCAD.ApplicationServices;
+using Autodesk.AutoCAD.Runtime;
+using Autodesk.AutoCAD.Windows;
+using AcadApp = Autodesk.AutoCAD.ApplicationServices.Application;
+
+namespace docbar
+{
+    public sealed class DocBarExtension : IExtensionApplication
+    {
+        private DocBarPalette _palette;
+
+        public DocBarExtension()
+        {
+        }
+
+        public void Initialize()
+        {
+            EnsurePalette();
+            HookDocumentEvents();
+            RefreshDocuments();
+        }
+
+        public void Terminate()
+        {
+            UnhookDocumentEvents();
+            if (_palette != null)
+            {
+                _palette.Dispose();
+                _palette = null;
+            }
+        }
+
+        [CommandMethod("DOCBAR")]
+        public void ShowDocBar()
+        {
+            EnsurePalette();
+            _palette.Show();
+            RefreshDocuments();
+        }
+
+        [CommandMethod("DOCBARNEXT")]
+        public void ActivateNextDocument()
+        {
+            DocumentCollection documents = AcadApp.DocumentManager;
+            if (documents.Count < 2)
+            {
+                return;
+            }
+
+            List<Document> ordered = GetOrderedDocuments(documents);
+            int currentIndex = ordered.IndexOf(documents.MdiActiveDocument);
+            int nextIndex = (currentIndex + 1) % ordered.Count;
+            documents.MdiActiveDocument = ordered[nextIndex];
+        }
+
+        [CommandMethod("DOCBARPREV")]
+        public void ActivatePreviousDocument()
+        {
+            DocumentCollection documents = AcadApp.DocumentManager;
+            if (documents.Count < 2)
+            {
+                return;
+            }
+
+            List<Document> ordered = GetOrderedDocuments(documents);
+            int currentIndex = ordered.IndexOf(documents.MdiActiveDocument);
+            int prevIndex = (currentIndex - 1 + ordered.Count) % ordered.Count;
+            documents.MdiActiveDocument = ordered[prevIndex];
+        }
+
+        private void EnsurePalette()
+        {
+            if (_palette == null)
+            {
+                _palette = new DocBarPalette();
+            }
+        }
+
+        private void HookDocumentEvents()
+        {
+            DocumentCollection documents = AcadApp.DocumentManager;
+            documents.DocumentCreated += OnDocumentListChanged;
+            documents.DocumentToBeDestroyed += OnDocumentListChanged;
+            documents.DocumentActivated += OnDocumentActivated;
+
+            AcadApp.Idle += OnIdle;
+        }
+
+        private void UnhookDocumentEvents()
+        {
+            DocumentCollection documents = AcadApp.DocumentManager;
+            documents.DocumentCreated -= OnDocumentListChanged;
+            documents.DocumentToBeDestroyed -= OnDocumentListChanged;
+            documents.DocumentActivated -= OnDocumentActivated;
+
+            AcadApp.Idle -= OnIdle;
+        }
+
+        private void OnDocumentListChanged(object sender, DocumentCollectionEventArgs e)
+        {
+            RefreshDocuments();
+        }
+
+        private void OnDocumentActivated(object sender, DocumentCollectionEventArgs e)
+        {
+            RefreshDocuments();
+        }
+
+        private void OnIdle(object sender, EventArgs e)
+        {
+            if (_palette == null)
+            {
+                return;
+            }
+
+            Document active = AcadApp.DocumentManager.MdiActiveDocument;
+            if (active != null)
+            {
+                _palette.RefreshDocument(active);
+            }
+        }
+
+        private void RefreshDocuments()
+        {
+            if (_palette == null)
+            {
+                return;
+            }
+
+            DocumentCollection documents = AcadApp.DocumentManager;
+            _palette.RefreshDocuments(documents);
+        }
+
+        private static List<Document> GetOrderedDocuments(DocumentCollection documents)
+        {
+            List<Document> ordered = new List<Document>();
+            foreach (Document doc in documents)
+            {
+                ordered.Add(doc);
+            }
+
+            return ordered;
+        }
+    }
+
+    public sealed class DocBarPalette : IDisposable
+    {
+        private readonly PaletteSet _paletteSet;
+        private readonly DocBarControl _control;
+
+        public DocBarPalette()
+        {
+            _paletteSet = new PaletteSet("DocBar", new Guid("4FA6DAD3-5F7F-45D7-8C73-7F1E3A0D1C1E"))
+            {
+                Style = PaletteSetStyles.ShowAutoHideButton | PaletteSetStyles.ShowCloseButton | PaletteSetStyles.ShowPropertiesMenu,
+                MinimumSize = new Size(140, 200)
+            };
+            _paletteSet.DockEnabled = DockSides.Left | DockSides.Right;
+            _paletteSet.KeepFocus = false;
+            _paletteSet.Size = new Size(160, 450);
+
+            _control = new DocBarControl();
+            _paletteSet.Add("Documents", _control);
+        }
+
+        public void Show()
+        {
+            _paletteSet.Visible = true;
+        }
+
+        public void RefreshDocuments(DocumentCollection documents)
+        {
+            _control.SetDocuments(documents);
+        }
+
+        public void RefreshDocument(Document document)
+        {
+            _control.RefreshDocument(document);
+        }
+
+        public void Dispose()
+        {
+            _paletteSet.Visible = false;
+            _paletteSet.Dispose();
+        }
+    }
+
+    public sealed class DocBarControl : UserControl
+    {
+        private readonly TextBox _searchBox;
+        private readonly FlowLayoutPanel _listPanel;
+        private readonly ContextMenuStrip _contextMenu;
+        private readonly Dictionary<Document, DocBarDocumentItem> _items;
+        private readonly List<DocBarDocumentItem> _orderedItems;
+        private readonly Dictionary<Document, DocBarCard> _cards;
+        private Document _activeDocument;
+        private readonly Image _defaultThumbnail;
+
+        public DocBarControl()
+        {
+            _items = new Dictionary<Document, DocBarDocumentItem>();
+            _orderedItems = new List<DocBarDocumentItem>();
+            _cards = new Dictionary<Document, DocBarCard>();
+
+            _defaultThumbnail = new Bitmap(64, 64);
+            using (Graphics graphics = Graphics.FromImage(_defaultThumbnail))
+            {
+                graphics.Clear(Color.FromArgb(40, 40, 40));
+                using (Pen pen = new Pen(Color.Gray))
+                {
+                    graphics.DrawRectangle(pen, 2, 2, 60, 60);
+                }
+            }
+
+            _searchBox = new TextBox
+            {
+                Dock = DockStyle.Top,
+                Visible = false,
+                Height = 18
+            };
+            _searchBox.TextChanged += OnSearchTextChanged;
+
+            _listPanel = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoScroll = true,
+                Padding = new Padding(2)
+            };
+            _listPanel.SizeChanged += OnPanelSizeChanged;
+
+            _contextMenu = new ContextMenuStrip();
+            _contextMenu.Items.Add("关闭", null, OnCloseDocument);
+            _contextMenu.Items.Add("定位到文件夹", null, OnOpenFolder);
+            _contextMenu.Items.Add("复制路径", null, OnCopyPath);
+
+            Controls.Add(_listPanel);
+            Controls.Add(_searchBox);
+        }
+
+        public void SetDocuments(DocumentCollection documents)
+        {
+            if (documents == null)
+            {
+                return;
+            }
+
+            SafeInvoke(delegate
+            {
+                _items.Clear();
+                _orderedItems.Clear();
+                _cards.Clear();
+
+                foreach (Document doc in documents)
+                {
+                    DocBarDocumentItem item = CreateItem(doc);
+                    _items[doc] = item;
+                    _orderedItems.Add(item);
+                }
+
+                _activeDocument = documents.MdiActiveDocument;
+                ApplyFilter();
+            });
+        }
+
+        public void RefreshDocument(Document document)
+        {
+            if (document == null)
+            {
+                return;
+            }
+
+            SafeInvoke(delegate
+            {
+                DocBarDocumentItem item;
+                if (!_items.TryGetValue(document, out item))
+                {
+                    return;
+                }
+
+                item.Refresh();
+                ApplyFilter();
+            });
+        }
+
+        private void OnSearchTextChanged(object sender, EventArgs e)
+        {
+            ApplyFilter();
+        }
+
+        private void ApplyFilter()
+        {
+            string filter = _searchBox.Text;
+            _listPanel.SuspendLayout();
+            _listPanel.Controls.Clear();
+            _cards.Clear();
+
+            foreach (DocBarDocumentItem item in _orderedItems)
+            {
+                if (!item.MatchesFilter(filter))
+                {
+                    continue;
+                }
+
+                DocBarCard card = new DocBarCard(item, _defaultThumbnail, _contextMenu, ActivateDocument);
+                card.SetActive(item.Document == _activeDocument);
+                _cards[item.Document] = card;
+                _listPanel.Controls.Add(card);
+            }
+
+            UpdateCardWidths();
+            _listPanel.ResumeLayout();
+        }
+
+        private void ActivateDocument(DocBarDocumentItem item)
+        {
+            if (item == null || item.Document == null)
+            {
+                return;
+            }
+
+            AcadApp.DocumentManager.MdiActiveDocument = item.Document;
+        }
+
+        private void OnCloseDocument(object sender, EventArgs e)
+        {
+            DocBarDocumentItem item = GetContextDocumentItem();
+            if (item == null || item.Document == null)
+            {
+                return;
+            }
+
+            try
+            {
+                item.Document.CloseAndDiscard();
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnOpenFolder(object sender, EventArgs e)
+        {
+            DocBarDocumentItem item = GetContextDocumentItem();
+            if (item == null)
+            {
+                return;
+            }
+
+            string path = item.Document != null ? item.Document.Name : null;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                return;
+            }
+
+            try
+            {
+                System.Diagnostics.Process.Start("explorer.exe", string.Format("/select,\"{0}\"", path));
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnCopyPath(object sender, EventArgs e)
+        {
+            DocBarDocumentItem item = GetContextDocumentItem();
+            if (item == null || item.Document == null)
+            {
+                return;
+            }
+
+            try
+            {
+                Clipboard.SetText(item.Document.Name);
+            }
+            catch
+            {
+            }
+        }
+
+        private DocBarDocumentItem GetContextDocumentItem()
+        {
+            DocBarCard card = _contextMenu.SourceControl as DocBarCard;
+            if (card == null)
+            {
+                return null;
+            }
+
+            return card.Item;
+        }
+
+        private void OnPanelSizeChanged(object sender, EventArgs e)
+        {
+            UpdateCardWidths();
+        }
+
+        private void UpdateCardWidths()
+        {
+            int width = _listPanel.ClientSize.Width - 8;
+            if (width < 120)
+            {
+                width = 120;
+            }
+
+            foreach (Control control in _listPanel.Controls)
+            {
+                DocBarCard card = control as DocBarCard;
+                if (card != null)
+                {
+                    card.Width = width;
+                }
+            }
+        }
+
+        private DocBarDocumentItem CreateItem(Document document)
+        {
+            DocBarDocumentItem item = new DocBarDocumentItem(document);
+            item.Refresh();
+            return item;
+        }
+
+        private void SafeInvoke(MethodInvoker action)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke(action);
+                return;
+            }
+
+            action();
+        }
+    }
+
+    public sealed class DocBarCard : Panel
+    {
+        private readonly PictureBox _thumbnail;
+        private readonly Label _title;
+        private readonly Image _defaultThumbnail;
+        private readonly Action<DocBarDocumentItem> _activate;
+
+        public DocBarDocumentItem Item { get; private set; }
+
+        public DocBarCard(DocBarDocumentItem item, Image defaultThumbnail, ContextMenuStrip menu, Action<DocBarDocumentItem> activate)
+        {
+            Item = item;
+            _defaultThumbnail = defaultThumbnail;
+            _activate = activate;
+
+            BorderStyle = BorderStyle.FixedSingle;
+            Margin = new Padding(4);
+            Padding = new Padding(4);
+            Height = 112;
+            BackColor = SystemColors.Window;
+
+            _thumbnail = new PictureBox
+            {
+                Location = new Point(4, 4),
+                Size = new Size(64, 64),
+                SizeMode = PictureBoxSizeMode.Zoom
+            };
+
+            _title = new Label
+            {
+                Location = new Point(4, 72),
+                Height = 32,
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleCenter
+            };
+
+            Controls.Add(_thumbnail);
+            Controls.Add(_title);
+
+            ContextMenuStrip = menu;
+            _thumbnail.ContextMenuStrip = menu;
+            _title.ContextMenuStrip = menu;
+
+            Click += OnActivate;
+            _thumbnail.Click += OnActivate;
+            _title.Click += OnActivate;
+
+            UpdateContent();
+        }
+
+        public void SetActive(bool active)
+        {
+            BackColor = active ? Color.FromArgb(220, 235, 252) : SystemColors.Window;
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            if (_title != null)
+            {
+                _title.Width = Width - 8;
+            }
+        }
+
+        private void UpdateContent()
+        {
+            if (Item == null)
+            {
+                _thumbnail.Image = _defaultThumbnail;
+                _title.Text = string.Empty;
+                return;
+            }
+
+            _thumbnail.Image = Item.Thumbnail ?? _defaultThumbnail;
+            _title.Text = Item.DisplayText;
+        }
+
+        private void OnActivate(object sender, EventArgs e)
+        {
+            if (_activate != null)
+            {
+                _activate(Item);
+            }
+        }
+    }
+
+    public sealed class DocBarDocumentItem
+    {
+        public Document Document { get; private set; }
+        public string DisplayText { get; private set; }
+        public Bitmap Thumbnail { get; private set; }
+        public int ImageIndex { get; set; }
+
+        public DocBarDocumentItem(Document document)
+        {
+            Document = document;
+            ImageIndex = -1;
+        }
+
+        public void Refresh()
+        {
+            if (Document == null)
+            {
+                return;
+            }
+
+            string fileName = Document.Name;
+            string shortName = string.IsNullOrEmpty(fileName) ? "<未命名>" : Path.GetFileName(fileName);
+            string layoutLabel = GetLayoutLabel();
+            DisplayText = string.Format("{0}\n[{1}]", shortName, layoutLabel);
+            Thumbnail = GetThumbnail();
+        }
+
+        public bool MatchesFilter(string filter)
+        {
+            if (string.IsNullOrEmpty(filter))
+            {
+                return true;
+            }
+
+            return DisplayText != null && DisplayText.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private string GetLayoutLabel()
+        {
+            try
+            {
+                return Document.Database.TileMode ? "Model" : "Layout";
+            }
+            catch
+            {
+                return "Layout";
+            }
+        }
+
+        private Bitmap GetThumbnail()
+        {
+            try
+            {
+                Bitmap source = Document.Database.ThumbnailBitmap;
+                if (source == null)
+                {
+                    return null;
+                }
+
+                return ScaleBitmap(source, new Size(64, 64));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static Bitmap ScaleBitmap(Bitmap source, Size targetSize)
+        {
+            Bitmap result = new Bitmap(targetSize.Width, targetSize.Height);
+            using (Graphics graphics = Graphics.FromImage(result))
+            {
+                graphics.Clear(Color.Black);
+                graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                graphics.DrawImage(source, new Rectangle(Point.Empty, targetSize));
+            }
+
+            return result;
+        }
+    }
+}
